@@ -1,0 +1,81 @@
+pipeline {
+    agent any 
+    tools {
+        maven "mymaven"
+    }
+    stages {
+        stage ("Code") {
+            steps {
+                git 'https://github.com/Pavankumar49280/dockerwebapp.git'
+            }
+        }
+        stage("CQA") {
+            steps {
+            withSonarQubeEnv("mysonar") {
+            sh "mvn clean verify sonar:sonar -Dsonar.projectKey=myproject"
+                }
+            }
+        }
+        stage("qualitygate"){
+            steps{
+                waitForQualityGate abortPipeline: false, credentialsId: 'sonartoken'
+            }
+        }
+        stage("Build"){
+            steps {
+                sh 'mvn clean package'
+            }
+        }
+        stage("Artifact"){
+            steps {
+                nexusArtifactUploader artifacts: [[artifactId: 'vprofile', classifier: '', file: 'target/vprofile-v2.war', type: 'war']], credentialsId: 'nexustoken', groupId: 'com.visualpathit', nexusUrl: '35.170.203.130:8081/', nexusVersion: 'nexus3', protocol: 'http', repository: 'myrepo', version: 'v2'
+                sh "mv target Docker-app"
+            }
+        }
+        stage("Image"){
+            steps {
+                sh '''
+                docker build -t appimage Docker-app
+                docker build -t dbimage Docker-db
+                '''
+            }
+        }
+        stage("Scan"){
+            steps {
+               sh '''
+                trivy image appimage
+                trivy image dbimage
+                '''
+            }
+        }
+        stage("Tag & push"){
+            steps {
+                script {
+                    withDockerRegistry(credentialsId: 'docker_pass') {
+                        sh '''
+                        docker tag appimage:latest kumar49/dockproject:v1
+                        docker tag dbimage:latest kumar49/dockerprojectdb:v1
+                        docker push kumar49/dockproject:v1
+                        docker push kumar49/dockerprojectdb:v1
+                        '''
+                    }
+                    }
+                 }
+            }
+        stage("Deploy"){
+            steps {
+                sh '''
+                docker run -d --name devopsdb -p 3306:3306 kumar49/dockerprojectdb:v1
+                docker run -itd --name cont1 -p 1234:8080 --link devopsdb:myconnection kumar49/dockproject:v1
+                '''
+            }
+        }
+    }
+    post {
+        always {
+         mail to: 'pavan15ndlm@gmail.com',
+         subject: "SUCCESS: ${env.JOB_NAME} #${env.BUILD_NUMBER}",
+         body: "*${currentBuild.currentResult}:* Job ${env.JOB_NAME} \n build ${env.BUILD_NUMBER} \n More info at: ${env.BUILD_URL}"
+        }
+    }
+}
